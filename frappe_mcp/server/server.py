@@ -54,12 +54,14 @@ class MCP:
     _tool_registry: OrderedDict[str, tools.Tool]
     _prompt_registry: OrderedDict[str, prompts.Prompt]
     _mcp_entry_fn: Callable | None
+    _instructions: str | None
 
-    def __init__(self, name: str | None):
+    def __init__(self, name: str | None, instructions: str | None = None):
         self._tool_registry = OrderedDict()
         self._prompt_registry = OrderedDict()
         self._name = name
         self._mcp_entry_fn = None
+        self._instructions = instructions
 
     def register(
         self,
@@ -289,7 +291,11 @@ class MCP:
         try:
             match method:
                 case 'initialize':
-                    result = handlers.handle_initialize(params, self._name or 'frappe-mcp')
+                    result = handlers.handle_initialize(
+                        params,
+                        self._name or 'frappe-mcp',
+                        self._instructions,
+                    )
                 case 'ping':
                     result = handlers.handle_ping(params)
                 case 'completion/complete':

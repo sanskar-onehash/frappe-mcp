@@ -70,6 +70,27 @@ def test_handle_initialize(mcp_instance):
     assert response_data['result']['serverInfo']['name'] == 'frappe-mcp'
 
 
+def test_handle_initialize_with_instructions():
+    mcp = MCP(name='frappe-mcp', instructions='Use the tools carefully.')
+    request_data = {
+        'jsonrpc': '2.0',
+        'id': 1,
+        'method': 'initialize',
+        'params': {'clientInfo': {'name': 'test-client'}},
+    }
+    request = Request.from_values(
+        method='POST',
+        content_type='application/json',
+        input_stream=io.BytesIO(json.dumps(request_data).encode('utf-8')),
+    )
+
+    response = mcp.handle(request, Response())
+
+    assert response.status_code == 200
+    response_data = json.loads(response.data)
+    assert response_data['result']['instructions'] == 'Use the tools carefully.'
+
+
 def test_handle_initialized_notification(mcp_instance):
     request_data = {
         'jsonrpc': '2.0',

@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import datetime
+import decimal
 import json
 from collections import OrderedDict
 from typing import Any
@@ -36,34 +38,111 @@ def handle_call_tool(params, tool_registry: OrderedDict[str, tools.Tool]):
         return result.model_dump(exclude_none=True, by_alias=True)
 
     try:
-        return _get_result(fn, arguments)
+        tool_result = fn(**arguments)
     except Exception as e:
-        error_content = types.TextContent(text=f"Error calling tool '{tool_name}': {e}")
-        result = types.CallToolResult(content=[error_content], isError=True)
-        return result.model_dump(exclude_none=True, by_alias=True)
+        return _get_error_result(tool_name, arguments, e, tool_info, tool_body_completed=False)
+
+    try:
+        return _get_result(tool_result)
+    except Exception as e:
+        return _get_error_result(tool_name, arguments, e, tool_info, tool_body_completed=True)
 
 
-def _get_result(fn, arguments):
+def _get_result(tool_result):
     # TODO: check if tool_result is list of content blocks, if so, return it as is
 
-    tool_result = fn(**arguments)
+    json_safe_result = _json_safe(tool_result)
     content = types.TextContent(text='')
-    if isinstance(tool_result, str):
-        content.text = tool_result
+    if isinstance(json_safe_result, str):
+        content.text = json_safe_result
 
     structured = None
-    try:
-        content.text = content.text or json.dumps(tool_result)
-        if isinstance(tool_result, dict):
-            structured = tool_result
-    except Exception:
-        content.text = content.text or str(tool_result)
+    content.text = content.text or json.dumps(json_safe_result)
+    if isinstance(json_safe_result, dict):
+        structured = json_safe_result
 
     result = types.CallToolResult(
         content=[content], structuredContent=structured, isError=False
     )
 
     return result.model_dump(exclude_none=True, by_alias=True)
+
+
+def _get_error_result(
+    tool_name: str,
+    arguments: dict[str, Any],
+    exc: Exception,
+    tool_info: tools.Tool,
+    *,
+    tool_body_completed: bool,
+):
+    write_may_have_committed = _tool_may_write(tool_info)
+    error = {
+        "tool": tool_name,
+        "target": _get_error_target(arguments),
+        "exception_class": exc.__class__.__name__,
+        "message": str(exc),
+        "write_may_have_committed": write_may_have_committed,
+        "tool_body_completed": tool_body_completed,
+        "result_serialization_failed": tool_body_completed,
+    }
+    error_content = types.TextContent(text=f"Error calling tool '{tool_name}': {exc}")
+    result = types.CallToolResult(
+        content=[error_content],
+        structuredContent={"error": error},
+        isError=True,
+    )
+    return result.model_dump(exclude_none=True, by_alias=True)
+
+
+def _tool_may_write(tool_info: tools.Tool) -> bool:
+    annotations = tool_info.get('annotations') or {}
+    return not annotations.get('readOnlyHint', False)
+
+
+def _get_error_target(arguments: dict[str, Any]) -> dict[str, Any]:
+    doc = arguments.get('doc')
+    if isinstance(doc, str):
+        try:
+            doc = json.loads(doc)
+        except Exception:
+            doc = None
+
+    if isinstance(doc, dict):
+        return {
+            "doctype": doc.get("doctype"),
+            "name": doc.get("name") or doc.get("docname"),
+        }
+
+    return {
+        "doctype": arguments.get("doctype"),
+        "name": arguments.get("name") or arguments.get("docname") or arguments.get("old_name"),
+    }
+
+
+def _json_safe(value: Any) -> Any:
+    return json.loads(json.dumps(value, default=_json_default))
+
+
+def _json_default(value: Any) -> Any:
+    try:
+        from frappe.utils.response import json_handler
+
+        return json_handler(value)
+    except Exception:
+        pass
+
+    if isinstance(value, datetime.date | datetime.datetime | datetime.time):
+        return str(value)
+    if isinstance(value, datetime.timedelta):
+        return str(value)
+    if isinstance(value, decimal.Decimal):
+        return float(value)
+    if hasattr(value, 'as_dict'):
+        return value.as_dict()
+    if isinstance(value, Exception):
+        return repr(value)
+    return str(value)
 
 
 def handle_list_tools(params, tool_registry: OrderedDict[str, tools.Tool]):
